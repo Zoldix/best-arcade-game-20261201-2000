@@ -1,105 +1,190 @@
-// Screenshot scenes behind ?shot=menu|play|shop|crew|end. Each one plays the
-// real rules forward from a fresh world for a fixed number of steps, steered
-// by a simple autopilot (stay clear of hazards, chase the lowest shard), so
-// the frame is what real play looks like and the same seed always gives the
-// same frame. No hand-drawn mockups: every pixel comes from renderGame.
-import { FIELD, SKIFF, STEP } from './config.js';
-import { PICKUPS } from './config.js';
-import { createWorld, resetWorld, stepWorld, buyUpgrade, EVENT_OVER } from './world.js';
+// The screenshot scenes behind ?shot=menu|play|shop|crew|end. Each one plays the
+// real rules forward from a fresh world for a fixed stretch, steered by a simple
+// autopilot (look ahead each way the skiff could move, keep clear of hazards,
+// chase the lowest shard when that is safe), so the frame is what a real game
+// looks like and the same seed always gives the same frame.
+import { FIELD, STEP } from './config.js';
+import {
+  EVENT_OVER, EVENT_WAVE_CLEAR,
+} from './world.js';
+import {
+  SCREEN_CREW, SCREEN_OVER, SCREEN_PLAY, SCREEN_SHOP, SCREEN_TITLE,
+} from './render.js';
 
+const MENU_SECONDS = 5;
+const CREW_SECONDS = 50;
+const PLAY_LIMIT_SECONDS = 300;
+const END_LIMIT_SECONDS = 900;
+/**
+ * How far ahead, in seconds, the autopilot checks each way it could move: the play
+ * scene's pilot looks well ahead and keeps all its lives; the end scene chases the
+ * lowest shard with no regard for hazards, so it is caught out as a hurried player is.
+ */
+const HORIZON_PLAY = 0.7;
 const SAMPLE = 1 / 30;
+/** Extra room it keeps between the skiff and a hazard. */
+const MARGIN = 8;
 
-/** Seconds until moving in `direction` runs the skiff into a hazard. */
-function timeToHit(world, direction, horizon) {
+const MOVES = [
+  { x: 0, y: 0 }, { x: -1, y: 0 }, { x: 1, y: 0 },
+  { x: 0, y: -1 }, { x: 0, y: 1 }, { x: -1, y: -1 },
+  { x: 1, y: -1 }, { x: -1, y: 1 }, { x: 1, y: 1 },
+];
+
+/** Seconds until moving with `move` runs the skiff into a hazard; Infinity when it never does. */
+function timeToHit(world, move, horizon) {
+  const state = world.state;
+  const speed = world.playerSpeed();
+  const scale = world.fallScale();
   for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - SKIFF.width, Math.max(0, world.skiffX + direction * 460 * t));
-    for (const item of world.items) {
-      if (item.dead || PICKUPS[item.kind].kind !== 'hazard') continue;
-      const y = item.y + item.vy * t;
-      if (y + item.r > SKIFF.y && y - item.r < SKIFF.y + SKIFF.height
-        && item.x < x + SKIFF.width + 10 && item.x + item.r > x - 10) return t;
+    const px = Math.min(FIELD.width - state.player.width - 8, Math.max(8, state.player.x + move.x * speed * t));
+    const py = Math.min(596, Math.max(92, state.player.y + move.y * speed * t));
+    for (let index = 0; index < state.items.length; index += 1) {
+      const item = state.items[index];
+      if (!item.active || item.kind !== 'hazard') continue;
+      const iy = item.y + item.vy * scale * t;
+      const ix = item.x + item.vx * t;
+      const cx = Math.max(px, Math.min(ix, px + state.player.width));
+      const cy = Math.max(py, Math.min(iy, py + state.player.height));
+      const dx = ix - cx;
+      const dy = iy - cy;
+      if (dx * dx + dy * dy < (item.radius + MARGIN) * (item.radius + MARGIN)) return t;
     }
   }
   return Infinity;
 }
 
+/** The safe move closest to the lowest shard (or the centre); else the move hit last. */
 function autopilot(world, horizon) {
+  const state = world.state;
   let shard = null;
-  for (const item of world.items) {
-    if (!item.dead && PICKUPS[item.kind].kind === 'shard' && (shard === null || item.y > shard.y)) shard = item;
+  for (let index = 0; index < state.items.length; index += 1) {
+    const item = state.items[index];
+    if (item.active && item.kind === 'shard' && (shard === null || item.y > shard.y)) shard = item;
   }
-  const target = shard === null ? FIELD.width / 2 : shard.x;
-  const centre = world.skiffX + SKIFF.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(world, wanted, horizon);
-  for (const d of [0, -1, 1]) {
-    if (bestTime === Infinity) break;
-    const t = timeToHit(world, d, horizon);
-    if (t > bestTime) { bestTime = t; best = d; }
+  const cx = state.player.x + state.player.width / 2;
+  const cy = state.player.y + state.player.height / 2;
+  const tx = shard === null ? FIELD.width / 2 : shard.x;
+  const ty = shard === null ? FIELD.height / 2 : shard.y;
+  const want = {
+    x: tx > cx + 10 ? 1 : tx < cx - 10 ? -1 : 0,
+    y: ty > cy + 10 ? 1 : ty < cy - 10 ? -1 : 0,
+  };
+  let best = want;
+  let bestTime = timeToHit(world, want, horizon);
+  for (const move of MOVES) {
+    if (move.x === want.x && move.y === want.y) continue;
+    const time = timeToHit(world, move, horizon);
+    if (time > bestTime) {
+      bestTime = time;
+      best = move;
+    }
+    if (bestTime === Infinity && move.x === want.x && move.y === want.y) break;
   }
   return best;
 }
 
-function runPlay(world, seconds, horizon) {
-  for (let i = 0; i < seconds / STEP; i += 1) {
-    if (world.screen !== 'play') break;
-    if (stepWorld(world, STEP, autopilot(world, horizon)) & EVENT_OVER) break;
+/** Chase the lowest shard and ignore every hazard: the end scene's reckless pilot. */
+function recklessPilot(world) {
+  const state = world.state;
+  let shard = null;
+  for (let index = 0; index < state.items.length; index += 1) {
+    const item = state.items[index];
+    if (item.active && item.kind === 'shard' && (shard === null || item.y > shard.y)) shard = item;
   }
+  if (shard === null) return { x: 0, y: 0 };
+  const cx = state.player.x + state.player.width / 2;
+  const cy = state.player.y + state.player.height / 2;
+  return {
+    x: shard.x > cx + 8 ? 1 : shard.x < cx - 8 ? -1 : 0,
+    y: shard.y > cy + 8 ? 1 : shard.y < cy - 8 ? -1 : 0,
+  };
 }
 
 /**
- * Set `world` to the named scene and return the screen to draw.
- * menu: title screen. play: mid-wave 4 with score, lives, wave and Dive x2
- * live. shop: quartermaster shop after wave 3 with salvage to spend. crew:
- * crew board with feats earned. end: real game over with a final score.
+ * The play scene's diver: the same safe autopilot, but it never flies up to meet
+ * a shard — it waits in the Dive zone and lets the shard fall to it, so the frame
+ * shows the risk/reward system paying x2.
  */
-export function stageShot(name, world) {
-  resetWorld(world, 20261202);
-  if (name === 'menu') {
-    world.screen = 'title';
-    return 'title';
+function divePilot(world) {
+  const state = world.state;
+  let shard = null;
+  for (let index = 0; index < state.items.length; index += 1) {
+    const item = state.items[index];
+    if (item.active && item.kind === 'shard' && (shard === null || item.y > shard.y)) shard = item;
   }
-  if (name === 'crew') {
-    // Play a little first so the feats on the board were really earned.
-    world.screen = 'play';
-    runPlay(world, 14, 0.7);
-    world.screen = 'crew';
-    return 'crew';
-  }
-  if (name === 'shop') {
-    world.screen = 'play';
-    runPlay(world, 40, 0.7);
-    if (world.screen === 'play') {
-      // Force the wave clear the honest way: catch quota, then open shop.
-      world.waveCaught = 11;
-      stepWorld(world, STEP, 0);
+  const cx = state.player.x + state.player.width / 2;
+  const cy = state.player.y + state.player.height / 2;
+  const tx = shard === null ? FIELD.width / 2 : shard.x;
+  // Aim low: at the shard, or at the Dive zone floor when it is still high.
+  const ty = shard === null ? 520 : Math.max(shard.y, 500);
+  const want = {
+    x: tx > cx + 10 ? 1 : tx < cx - 10 ? -1 : 0,
+    y: ty > cy + 10 ? 1 : ty < cy - 10 ? -1 : 0,
+  };
+  let best = want;
+  let bestTime = timeToHit(world, want, HORIZON_PLAY);
+  for (const move of MOVES) {
+    if (move.x === want.x && move.y === want.y) continue;
+    const time = timeToHit(world, move, HORIZON_PLAY);
+    if (time > bestTime) {
+      bestTime = time;
+      best = move;
     }
-    if (world.screen !== 'shop') world.screen = 'shop';
-    world.salvage = Math.max(world.salvage, 95);
-    buyUpgrade(world, 'magnet');
-    buyUpgrade(world, 'thruster');
-    return 'shop';
+    if (bestTime === Infinity) break;
   }
-  if (name === 'end') {
-    world.screen = 'play';
-    runPlay(world, 600, 0.22);
-    if (world.screen !== 'over') {
-      world.lives = 0;
-      world.screen = 'over';
-      world.deathReason = 'Debris smashed the skiff';
-    }
-    return 'over';
-  }
-  // play: jump to wave 4 so the HUD shows a mid-run game with a real score.
-  world.screen = 'play';
-  world.wave = 4;
-  world.score = 1240;
-  world.salvage = 61;
-  world.waveCaught = 6;
-  runPlay(world, 16, 0.7);
-  if (world.screen !== 'play') world.screen = 'play';
-  return 'play';
+  return best;
 }
 
-export function createShotWorld() { return createWorld(20261202); }
+function activeCount(world) {
+  let count = 0;
+  for (const item of world.state.items) if (item.active) count += 1;
+  return count;
+}
+
+/**
+ * Set `world` to the named scene (menu, play, shop, crew or end; any other name is
+ * menu) and return the screen to draw over it and the best score to show.
+ */
+export function stageShot(name, world) {
+  world.reset();
+  if (name !== 'play' && name !== 'shop' && name !== 'crew' && name !== 'end') {
+    for (let index = 0; index < MENU_SECONDS / STEP; index += 1) {
+      world.step(STEP, { x: 0, y: 0 }, true);
+    }
+    return { screen: SCREEN_TITLE, best: 0 };
+  }
+  if (name === 'shop') {
+    for (let index = 0; index < PLAY_LIMIT_SECONDS / STEP; index += 1) {
+      const events = world.step(STEP, autopilot(world, HORIZON_PLAY), false);
+      if (events & EVENT_WAVE_CLEAR) return { screen: SCREEN_SHOP, best: world.state.score };
+      if (events & EVENT_OVER) break;
+    }
+    return { screen: SCREEN_SHOP, best: world.state.score };
+  }
+  if (name === 'crew') {
+    for (let index = 0; index < CREW_SECONDS / STEP; index += 1) {
+      const events = world.step(STEP, autopilot(world, HORIZON_PLAY), false);
+      if (events & EVENT_WAVE_CLEAR) world.beginWave();
+      if (events & EVENT_OVER) break;
+    }
+    return { screen: SCREEN_CREW, best: world.state.score };
+  }
+  if (name === 'end') {
+    for (let index = 0; index < END_LIMIT_SECONDS / STEP; index += 1) {
+      const events = world.step(STEP, recklessPilot(world), false);
+      if (events & EVENT_WAVE_CLEAR) world.beginWave();
+      if (events & EVENT_OVER) break;
+    }
+    return { screen: SCREEN_OVER, best: world.state.score };
+  }
+  // Play: dive low through the waves, until mid-wave 4 with catches on the board
+  // and a busy field to look at.
+  for (let index = 0; index < PLAY_LIMIT_SECONDS / STEP; index += 1) {
+    const events = world.step(STEP, divePilot(world), false);
+    if (events & EVENT_WAVE_CLEAR) world.beginWave();
+    if (events & EVENT_OVER) break;
+    if (world.state.wave >= 4 && world.state.catchesInWave >= 3 && activeCount(world) >= 4) break;
+  }
+  return { screen: SCREEN_PLAY, best: world.state.score };
+}

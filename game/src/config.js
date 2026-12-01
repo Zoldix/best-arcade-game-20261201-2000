@@ -1,85 +1,128 @@
-// STARFALL SALVAGE — config: every number the game runs on.
-// One rule, learned in ten seconds: catch the falling star shards, dodge the
-// debris. The deeper you catch, the more it pays: the Dive zone at the bottom
-// of the screen doubles every shard. One hit in the Dive zone costs a life.
-export const FIELD = { width: 960, height: 640 };
-export const SKIFF = { width: 84, height: 26, speed: 460, y: 588 };
-export const DIVE_TOP = 480; // catches below this line pay x2
-export const MID_TOP = 300; // catches between MID_TOP and DIVE_TOP pay x1.5
-export const START_LIVES = 3;
+// STARFALL SALVAGE — every tuning number, colour and content table in one place.
+// The playfield is a fixed 960x640 logical area; the renderer scales it to the
+// window, so no rule below depends on the screen size.
+
+export const FIELD = { width: 960, height: 640, groundY: 620, hudTop: 76 };
+
+/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
 export const STEP = 1 / 60;
 
-// PICKUPS: 13 distinct falling kinds. value is the base score of one catch.
-export const PICKUPS = {
-  ember:  { label: 'Ember Shard',  color: '#ff9a3d', value: 10,  radius: 11, kind: 'shard' },
-  gold:   { label: 'Gold Shard',   color: '#ffd94a', value: 25,  radius: 11, kind: 'shard' },
-  void:   { label: 'Void Shard',   color: '#b678ff', value: 40,  radius: 10, kind: 'shard' },
-  frost:  { label: 'Frost Shard',  color: '#7fe3ff', value: 15,  radius: 11, kind: 'shard' },
-  solar:  { label: 'Solar Shard',  color: '#ff5d5d', value: 30,  radius: 10, kind: 'shard' },
-  debris: { label: 'Debris',       color: '#8a8f98', value: 0,   radius: 13, kind: 'hazard' },
-  mine:   { label: 'Star Mine',    color: '#ff3d6e', value: 0,   radius: 12, kind: 'hazard' },
-  magnet: { label: 'Magnet Coil',  color: '#4aff9d', value: 0,   radius: 12, kind: 'power' },
-  shield: { label: 'Aegis Shield', color: '#4aa8ff', value: 0,   radius: 12, kind: 'power' },
-  slow:   { label: 'Slow-Time',    color: '#e8ff4a', value: 0,   radius: 12, kind: 'power' },
-  bomb:   { label: 'Nova Bomb',    color: '#ff8a3d', value: 0,   radius: 12, kind: 'power' },
-  life:   { label: 'Spare Hull',   color: '#ff6fb5', value: 0,   radius: 12, kind: 'power' },
-  star:   { label: 'Combo Star',   color: '#ffffff', value: 50,  radius: 10, kind: 'shard' },
+export const PLAYER = {
+  width: 64,
+  height: 26,
+  speed: 380,
+  /** Speed grows 25% per Thruster level; read by world.playerSpeed(). */
+  speedPerLevel: 0.25,
+  /** The skiff may not fly above the HUD strip. */
+  minY: 92,
+  maxY: 596,
+  invulnerable: 1.6,
 };
-export const PICKUP_KEYS = Object.keys(PICKUPS);
-export const SHARD_KEYS = PICKUP_KEYS.filter((k) => PICKUPS[k].kind === 'shard');
 
-// WAVES: 10 waves, each with its own readable pattern, speed and quota.
-export const WAVES = [
-  { name: 'Gentle Rain',    pattern: 'rain',    speed: 110, spawn: 0.85, quota: 12, briefing: 'Easy pickings. Learn the drift, pilot.' },
-  { name: 'Crosswind Drift', pattern: 'drift',  speed: 125, spawn: 0.80, quota: 14, briefing: 'Wind shears sideways now. Ride it, do not fight it.' },
-  { name: 'Spiral Fall',    pattern: 'spiral',  speed: 140, spawn: 0.75, quota: 16, briefing: 'Shards fall in spirals. Watch the curve, not the rock.' },
-  { name: 'Zigzag Storm',   pattern: 'zigzag',  speed: 155, spawn: 0.70, quota: 18, briefing: 'They zig, you zag. Keep your eyes on the next turn.' },
-  { name: 'Meteor Shower',  pattern: 'shower',  speed: 175, spawn: 0.60, quota: 20, briefing: 'Heavy rain, heavy pay. The Dive zone is calling.' },
-  { name: 'Twin Streams',   pattern: 'twin',    speed: 190, spawn: 0.58, quota: 22, briefing: 'Two rivers of light. Pick a stream and commit.' },
-  { name: 'Void Bloom',     pattern: 'bloom',   speed: 205, spawn: 0.55, quota: 24, briefing: 'Void shards bloom in clusters. Worth the risk.' },
-  { name: 'Gold Rush',      pattern: 'gold',    speed: 220, spawn: 0.52, quota: 26, briefing: 'Gold everywhere, mines among them. Greed kills.' },
-  { name: 'Debris Field',   pattern: 'debris',  speed: 240, spawn: 0.50, quota: 28, briefing: 'A junkyard fell from orbit. Thread the needle.' },
-  { name: 'Starfall Finale', pattern: 'finale', speed: 260, spawn: 0.46, quota: 30, briefing: 'Everything at once. Bring them all home, Captain.' },
+export const LIVES = 3;
+export const MAX_LIVES = 5;
+
+/** Dive-risk scoring: where the shard is caught decides the multiplier. */
+export const DIVE = {
+  deepY: 480,
+  midY: 300,
+  deepMult: 2,
+  midMult: 1.5,
+  topMult: 1,
+};
+
+/** Combo adds 5% per catch, capped at +100% (combo 20). Read by world.comboMult(). */
+export const COMBO = { perCatch: 0.05, cap: 20 };
+
+/** How many falling things can exist at once; the pool is allocated once, at boot. */
+export const POOL_SIZE = 72;
+
+/** The 13 pickups: 6 shards, 2 hazards, 5 powers. Counted by the depth audit. */
+export const PICKUPS = [
+  { id: 'ember', kind: 'shard', name: 'Ember Shard', value: 10, salvage: 2, color: '#ff9a3c', radius: 11 },
+  { id: 'gold', kind: 'shard', name: 'Gold Shard', value: 25, salvage: 5, color: '#ffd94a', radius: 11 },
+  { id: 'void', kind: 'shard', name: 'Void Shard', value: 40, salvage: 8, color: '#b46bff', radius: 12 },
+  { id: 'frost', kind: 'shard', name: 'Frost Shard', value: 15, salvage: 3, color: '#7fd4ff', radius: 11 },
+  { id: 'solar', kind: 'shard', name: 'Solar Shard', value: 30, salvage: 6, color: '#ff5a3c', radius: 11 },
+  { id: 'star', kind: 'shard', name: 'Star Shard', value: 50, salvage: 10, color: '#fff3a0', radius: 13 },
+  { id: 'debris', kind: 'hazard', name: 'Debris', value: 0, salvage: 0, color: '#9aa3ad', radius: 14 },
+  { id: 'mine', kind: 'hazard', name: 'Mine', value: 0, salvage: 0, color: '#ff4d4d', radius: 13 },
+  { id: 'magnet', kind: 'power', name: 'Magnet', value: 0, salvage: 0, color: '#4dff88', radius: 12 },
+  { id: 'shield', kind: 'power', name: 'Shield', value: 0, salvage: 0, color: '#4db8ff', radius: 12 },
+  { id: 'slow', kind: 'power', name: 'Slow-Time', value: 0, salvage: 0, color: '#c98bff', radius: 12 },
+  { id: 'bomb', kind: 'power', name: 'Bomb', value: 0, salvage: 0, color: '#ffcf3d', radius: 12 },
+  { id: 'life', kind: 'power', name: 'Extra Life', value: 0, salvage: 0, color: '#ff6b9d', radius: 12 },
 ];
 
-// UPGRADES: 6 shop choices between waves, bought with salvage (1 salvage per
-// 10 score banked at wave clear, plus shard salvage). Effects are real: the
-// step function reads them every frame.
+/** The 6 shop upgrades. Effects are read live by world step functions, never hard-coded twice. */
 export const UPGRADES = [
-  { id: 'magnet',  name: 'Magnet Coil',  cost: 30,  desc: 'Pulls nearby shards toward the skiff', max: 3 },
-  { id: 'shield',  name: 'Aegis Shield', cost: 40,  desc: 'Blocks one hit per wave', max: 2 },
-  { id: 'thruster', name: 'Thruster Mk-II', cost: 35, desc: 'Skiff speed +25% per level', max: 3 },
-  { id: 'slow',    name: 'Chrono Brake', cost: 45,  desc: 'Falling speed -12% per level', max: 2 },
-  { id: 'life',    name: 'Spare Hull',   cost: 60,  desc: '+1 life, up to 5', max: 2 },
-  { id: 'combo',   name: 'Combo Lock',   cost: 50,  desc: 'Combo survives one miss per wave', max: 2 },
+  { id: 'magnet', name: 'Magnet Array', base: 25, max: 3, desc: 'Pull radius +50 per level while Magnet is active' },
+  { id: 'shield', name: 'Aegis Shield', base: 30, max: 3, desc: 'Blocks 1 hit per wave; +1 block per level' },
+  { id: 'thruster', name: 'Thruster', base: 20, max: 3, desc: 'Skiff speed +25% per level' },
+  { id: 'chrono', name: 'Chrono Brake', base: 35, max: 3, desc: 'Fall speed -12% per level' },
+  { id: 'hull', name: 'Spare Hull', base: 40, max: 3, desc: '+1 life now (max 5 lives)' },
+  { id: 'combo', name: 'Combo Lock', base: 25, max: 3, desc: 'First hit each wave keeps your combo; +1 guard per level' },
 ];
 
-// FEATS: 12 named achievements, awarded from real play outcomes.
-export const FEATS = [
-  { id: 'first-catch', name: 'First Catch',    desc: 'Catch your first shard' },
-  { id: 'deep-diver',  name: 'Deep Diver',     desc: 'Catch 25 shards in the Dive zone' },
-  { id: 'gold-rush',   name: 'Gold Rush',      desc: 'Catch 10 gold in one run' },
-  { id: 'combo-10',    name: 'Combo x10',      desc: 'Reach a 10-catch combo' },
-  { id: 'flawless',    name: 'Flawless Wave',  desc: 'Clear a wave with no hits' },
-  { id: 'shield-saver', name: 'Shield Saver',  desc: 'Block a hit with Aegis' },
-  { id: 'magnet-master', name: 'Magnet Master', desc: 'Catch 5 shards by magnet' },
-  { id: 'slow-hands',  name: 'Slow Hands',     desc: 'Catch 8 shards in Slow-Time' },
-  { id: 'bomb-squad',  name: 'Bomb Squad',     desc: 'Clear 6 hazards, one bomb' },
-  { id: 'survivor',    name: 'Survivor',       desc: 'Reach wave 6 in one run' },
-  { id: 'hoarder',     name: 'Star Hoarder',   desc: 'Bank 500 salvage, one run' },
-  { id: 'legend',      name: 'Legend of the Fall', desc: 'Clear all 10 waves' },
+/** The 10 waves: one readable falling pattern each. Quota = shards to catch to clear. */
+export const WAVES = [
+  { name: 'First Fall', pattern: 'rain', quota: 8, interval: 0.72, fallMul: 1.0, hazard: 0.2, crew: 0, briefing: 'First fall. Catch the ember, mind the rocks.' },
+  { name: 'Crosswind', pattern: 'drift', quota: 10, interval: 0.68, fallMul: 1.09, hazard: 0.22, crew: 2, briefing: 'Wind shear pushes them sideways. Lead your catches.' },
+  { name: 'Spiral', pattern: 'spiral', quota: 12, interval: 0.64, fallMul: 1.18, hazard: 0.24, crew: 2, briefing: 'Spiral fall — they curl in from both sides.' },
+  { name: 'Zig-Zag', pattern: 'zigzag', quota: 14, interval: 0.6, fallMul: 1.27, hazard: 0.26, crew: 1, briefing: 'Zig-zag pattern. Do not chase — intercept.' },
+  { name: 'Shower', pattern: 'shower', quota: 16, interval: 0.58, fallMul: 1.36, hazard: 0.28, crew: 0, briefing: 'Shower burst! Many at once — grab what you can.' },
+  { name: 'Twins', pattern: 'twin', quota: 18, interval: 0.56, fallMul: 1.45, hazard: 0.3, crew: 3, briefing: 'Twins falling in pairs. Two for one if you are quick.' },
+  { name: 'Bloom', pattern: 'bloom', quota: 20, interval: 0.54, fallMul: 1.54, hazard: 0.32, crew: 2, briefing: 'Bloom burst from dead ahead. Spread wide.' },
+  { name: 'Gold Seam', pattern: 'gold', quota: 22, interval: 0.5, fallMul: 1.63, hazard: 0.1, crew: 3, briefing: 'Gold seam! Rich fall — dive deep, it is worth it.' },
+  { name: 'Debris Storm', pattern: 'debris', quota: 24, interval: 0.48, fallMul: 1.72, hazard: 0.46, crew: 1, briefing: 'Debris storm. Shards are scarce — fly careful.' },
+  { name: 'Finale', pattern: 'finale', quota: 26, interval: 0.44, fallMul: 1.85, hazard: 0.34, crew: 0, briefing: 'Finale. Everything at once. Bring it home, pilot.' },
 ];
 
-// CREW: 4 named crew members who brief each wave.
+/** The 4 named crew. Counted by the depth audit. */
 export const CREW = [
-  { name: 'Capt. Ilya Voss', role: 'Pilot — you',        quote: 'Skiff is yours, Captain. Bring the stars home.' },
-  { name: 'Eng. Mara Kade',  role: 'Engineer',          quote: 'Hull holds. Thrusters sing. Go get them.' },
-  { name: 'Nav. Joren Pike', role: 'Navigator',         quote: 'I charted the fall. Trust the pattern.' },
-  { name: 'Qm. Sable Renn',  role: 'Quartermaster',     quote: 'Salvage spends well in my shop. Spend it.' },
+  { name: 'Capt. Ilya Voss', role: 'Captain', color: '#ffd94a', quote: 'Salvage pays the fuel. Bring it home.' },
+  { name: 'Eng. Mara Kade', role: 'Engineer', color: '#7fd4ff', quote: "Hull's holding. Mostly." },
+  { name: 'Nav. Joren Pike', role: 'Navigator', color: '#4dff88', quote: 'Debris field ahead — dive low, catch fast.' },
+  { name: 'Qm. Sable Renn', role: 'Quartermaster', color: '#ff9a9d', quote: 'Salvage in, upgrades out. Spend it well.' },
 ];
 
-export function multiplierForCatchY(y) {
-  if (y >= DIVE_TOP) return 2;
-  if (y >= MID_TOP) return 1.5;
-  return 1;
-}
+/** The 12 feats, each judged from real outcomes in world.checkFeats(). Counted by the audit. */
+export const FEATS = [
+  { id: 'first-light', name: 'First Light', desc: 'Catch your first shard' },
+  { id: 'deep-diver', name: 'Deep Diver', desc: 'Catch 25 shards in the Dive zone' },
+  { id: 'gold-rush', name: 'Gold Rush', desc: 'Catch 10 Gold Shards' },
+  { id: 'hot-streak', name: 'Hot Streak', desc: 'Reach a 10x combo' },
+  { id: 'untouchable', name: 'Untouchable', desc: 'Clear a wave without taking a hit' },
+  { id: 'salvage-baron', name: 'Salvage Baron', desc: 'Earn 500 salvage in one run' },
+  { id: 'void-walker', name: 'Void Walker', desc: 'Catch 5 Void Shards' },
+  { id: 'star-collector', name: 'Star Collector', desc: 'Catch 3 Star Shards' },
+  { id: 'full-hold', name: 'Full Hold', desc: 'Reach 5 lives' },
+  { id: 'survivor', name: 'Survivor', desc: 'Reach wave 6' },
+  { id: 'finale-hero', name: 'Finale Hero', desc: 'Clear wave 10' },
+  { id: 'shopaholic', name: 'Shopaholic', desc: 'Buy 6 upgrades in one run' },
+];
+
+/** Shard spawn weights (per wave pattern the gold wave re-weights toward gold). */
+export const SHARD_WEIGHTS = { ember: 40, frost: 20, solar: 15, gold: 12, void: 8, star: 5 };
+export const GOLD_WAVE_WEIGHTS = { ember: 20, frost: 10, solar: 10, gold: 55, void: 0, star: 5 };
+
+export const FALL = { base: 120, perWave: 12, powerChance: 0.06 };
+
+export const PALETTE = {
+  backdrop: '#070a18',
+  skyTop: '#0b1030',
+  skyBottom: '#1a0f38',
+  ground: '#241a3a',
+  text: '#f2f4ff',
+  muted: '#9aa3c7',
+  panel: '#141a33',
+  panelEdge: '#2c3766',
+  gold: '#ffd94a',
+  danger: '#ff4d4d',
+  dive: '#4dff88',
+};
+
+export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+
+/** Where the best score is kept between visits (this browser only). */
+export const BEST_KEY = 'starfall-salvage.best';
